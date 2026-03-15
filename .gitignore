@@ -214,6 +214,16 @@ CLAUDE.md
 # Data directories (large datasets)
 data/
 output/
+outputs/
+artifacts/
+checkpoints/
+cache/
+.cache/
+wandb/
+mlruns/
+submissions/
+.kaggle/
+kaggle.json
 
 # Large data files (indices, corpora)
 *.pkl

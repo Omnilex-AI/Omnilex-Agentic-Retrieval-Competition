@@ -50,6 +50,51 @@ Both notebooks work in VSCode and can be submitted to Kaggle.
 python scripts/validate_submission.py submission.csv
 ```
 
+## Suggested Git Workflow
+
+Use the official baseline as a fixed reference point, and keep each experiment on its own branch.
+
+```bash
+# inspect the current branch and any pending changes
+git status
+
+# save one experiment at a time
+git add .
+git commit -m "try reranker v1"
+
+# inspect recent experiment history
+git log --oneline --decorate -10
+```
+
+This repo already has a stable baseline tag plus an experiment branch workflow:
+
+```bash
+# return to the official baseline snapshot
+git switch --detach baseline-upstream
+
+# return to your active development branch
+git switch exp/initial-baseline
+
+# start a new isolated experiment branch
+git switch main
+git switch -c exp/query-rewrite-v1
+```
+
+If you want multiple Codex windows or parallel experiments, use `git worktree` so each branch gets its own directory:
+
+```bash
+git worktree add ../swiss-law-query-rewrite -b exp/query-rewrite-v1
+git worktree add ../swiss-law-reranker -b exp/reranker-v1
+```
+
+For your own GitHub backup, fork this repository and then point `origin` at your fork while keeping the official repo as `upstream`:
+
+```bash
+git remote rename origin upstream
+git remote add origin git@github.com:<your-user>/<your-fork>.git
+git push -u origin exp/initial-baseline
+```
+
 ## Data Format
 
 See Kaggle
