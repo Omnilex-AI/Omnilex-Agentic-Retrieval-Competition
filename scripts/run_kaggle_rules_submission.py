@@ -29,6 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from omnilex.competition.data import CompetitionData, find_default_bundle, find_default_data_dir
+from omnilex.competition.data import resolve_competition_sources
 from omnilex.competition.contracts import DEFAULT_SUBMISSION_CONTRACT
 
 DEFAULT_OUTPUT = PROJECT_ROOT / "submission.csv"
@@ -341,8 +342,7 @@ def parse_gold(series: pd.Series) -> list[list[str]]:
 def main() -> None:
     args = parse_args()
     contract = DEFAULT_SUBMISSION_CONTRACT
-    bundle = args.bundle or find_default_bundle(PROJECT_ROOT)
-    data_dir = args.data_dir or find_default_data_dir(PROJECT_ROOT)
+    bundle, data_dir = resolve_competition_sources(PROJECT_ROOT, args.bundle, args.data_dir)
     data = CompetitionData(bundle=bundle, data_dir=data_dir)
 
     split_df = data.load_csv(f"{args.split}.csv")

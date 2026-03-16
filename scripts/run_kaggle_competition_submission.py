@@ -17,13 +17,11 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from omnilex.competition.artifacts import load_bundle_arrays, load_manifest
 from omnilex.competition.contracts import DEFAULT_SUBMISSION_CONTRACT
-from omnilex.competition.data import CompetitionData, find_default_bundle, find_default_data_dir
+from omnilex.competition.data import CompetitionData, resolve_competition_sources
 from omnilex.competition.pipeline import build_predictions, fallback_lexical_plus_rules_inputs
 
 
 DEFAULT_OUTPUT = Path("/kaggle/working/submission.csv") if Path("/kaggle/working").exists() else PROJECT_ROOT / "submission.csv"
-DEFAULT_DENSE_MODEL = "BAAI/bge-m3"
-
 BOOK_ALIASES = {
     "ATSG": "ATSG",
     "BGG": "BGG",
@@ -101,7 +99,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--data-dir", type=Path, help="Directory containing extracted competition CSV files")
     parser.add_argument("--split", choices=("test", "val"), default="test")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--dense-model", default=DEFAULT_DENSE_MODEL)
+    parser.add_argument("--dense-model", default=None)
     parser.add_argument("--dense-top-k", type=int, default=160)
     parser.add_argument("--sparse-top-k", type=int, default=160)
     parser.add_argument("--rerank-top-k", type=int, default=64)
@@ -150,13 +148,26 @@ def load_optional_reranker(artifact_dir: Path, manifest, disabled: bool):
     return tokenizer, reranker, device
 
 
+def resolve_dense_model_name(cli_model_name: str | None, manifest) -> str:
+    """Prefer the bundle's dense encoder unless the caller explicitly overrides it."""
+    if cli_model_name:
+        return cli_model_name
+    for retriever in manifest.retrievers:
+        if str(retriever.get("name", "")).strip() == "dense":
+            model_name = str(retriever.get("model_name", "")).strip()
+            if model_name:
+                return model_name
+    raise ValueError("Manifest does not declare a dense retriever model_name")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     contract = DEFAULT_SUBMISSION_CONTRACT
     manifest = load_manifest(args.artifact_dir / "manifest.json")
+    bundle, data_dir = resolve_competition_sources(PROJECT_ROOT, args.bundle, args.data_dir)
     data = CompetitionData(
-        bundle=args.bundle or find_default_bundle(PROJECT_ROOT),
-        data_dir=args.data_dir or find_default_data_dir(PROJECT_ROOT),
+        bundle=bundle,
+        data_dir=data_dir,
     )
     split_df = data.load_csv(f"{args.split}.csv")
 
@@ -164,7 +175,18 @@ def main(argv: list[str] | None = None) -> int:
         candidate_citations, candidate_dense, bm25_index, rerank_documents = load_bundle_arrays(
             args.artifact_dir, manifest
         )
-        query_dense = encode_queries(split_df["query"].tolist(), model_name=args.dense_model)
+        query_dense = encode_queries(
+            split_df["query"].tolist(),
+            model_name=resolve_dense_model_name(args.dense_model, manifest),
+        )
+        if (
+            candidate_dense.ndim != 2
+            or query_dense.ndim != 2
+            or candidate_dense.shape[1] != query_dense.shape[1]
+        ):
+            raise ValueError(
+                "Dense embedding dimension mismatch between bundle candidates and encoded queries"
+            )
     except (FileNotFoundError, OSError, ValueError):
         candidate_citations, candidate_dense, bm25_index, rerank_documents = fallback_lexical_plus_rules_inputs(
             split_df=split_df,

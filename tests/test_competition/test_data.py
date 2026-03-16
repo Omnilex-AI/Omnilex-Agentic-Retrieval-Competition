@@ -8,6 +8,7 @@ from omnilex.competition.data import (
     CompetitionData,
     find_default_bundle,
     find_default_data_dir,
+    resolve_competition_sources,
     resolve_primary_validation_ids,
 )
 
@@ -96,3 +97,21 @@ def test_find_default_bundle_prefers_project_zip(tmp_path):
     bundle.write_bytes(b"zip")
 
     assert find_default_bundle(project_root) == bundle
+
+
+def test_resolve_competition_sources_prefers_explicit_data_dir_over_discovered_bundle(tmp_path):
+    project_root = tmp_path / "project"
+    data_dir = tmp_path / "explicit-data"
+    bundle = project_root / "llm-agentic-legal-information-retrieval.zip"
+    data_dir.mkdir()
+    bundle.parent.mkdir(parents=True)
+    bundle.write_bytes(b"zip")
+
+    resolved_bundle, resolved_data_dir = resolve_competition_sources(
+        project_root=project_root,
+        bundle=None,
+        data_dir=data_dir,
+    )
+
+    assert resolved_bundle is None
+    assert resolved_data_dir == data_dir

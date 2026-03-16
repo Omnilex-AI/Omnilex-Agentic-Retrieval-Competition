@@ -40,6 +40,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _build_legacy_artifacts(args: argparse.Namespace, output_dir: Path) -> int:
     build_argv = ["--output-dir", str(output_dir), "--dense-model", args.dense_model]
+    if not args.disable_reranker:
+        build_argv.append("--include-reranker")
     if args.bundle is not None:
         build_argv.extend(["--bundle", str(args.bundle)])
     if args.data_dir is not None:

@@ -150,6 +150,47 @@ def test_submission_entrypoint_writes_contract_compliant_csv(tmp_path, monkeypat
     assert df.loc[0, "predicted_citations"]
 
 
+def test_submission_entrypoint_uses_manifest_dense_model_by_default(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "val.csv").write_text(
+        "query_id,query,gold_citations\nq1,test,Art. 1 OR\n",
+        encoding="utf-8",
+    )
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    write_fake_bundle(bundle_dir)
+    output_path = tmp_path / "submission.csv"
+    captured = {}
+
+    def fake_encode(queries, model_name):
+        captured["model_name"] = model_name
+        return np.ones((len(queries), 4), dtype=np.float32)
+
+    monkeypatch.setattr("scripts.run_kaggle_competition_submission.encode_queries", fake_encode)
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.load_optional_reranker",
+        lambda *args, **kwargs: (None, None, "cpu"),
+    )
+
+    exit_code = main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--artifact-dir",
+                str(bundle_dir),
+                "--split",
+                "val",
+                "--output",
+                str(output_path),
+                "--disable-reranker",
+            ]
+        )
+
+    assert exit_code == 0
+    assert captured["model_name"] == "dummy-model"
+
+
 def test_submission_entrypoint_falls_back_when_dense_or_reranker_loading_fails(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -165,6 +206,44 @@ def test_submission_entrypoint_falls_back_when_dense_or_reranker_loading_fails(t
     monkeypatch.setattr(
         "scripts.run_kaggle_competition_submission.load_bundle_arrays",
         lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError("missing dense bundle")),
+    )
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.load_optional_reranker",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("reranker unavailable")),
+    )
+
+    exit_code = main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--artifact-dir",
+            str(bundle_dir),
+            "--split",
+            "val",
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert "Art. 100 Abs. 1 BGG" in pd.read_csv(output_path).loc[0, "predicted_citations"]
+
+
+def test_submission_entrypoint_falls_back_on_embedding_dimension_mismatch(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "val.csv").write_text(
+        "query_id,query,gold_citations\nq1,test,\n",
+        encoding="utf-8",
+    )
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    write_fake_bundle(bundle_dir)
+    output_path = tmp_path / "submission.csv"
+
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.encode_queries",
+        lambda queries, model_name: np.ones((len(queries), 3), dtype=np.float32),
     )
     monkeypatch.setattr(
         "scripts.run_kaggle_competition_submission.load_optional_reranker",
@@ -221,6 +300,7 @@ def test_hybrid_wrapper_builds_artifacts_when_artifact_dir_missing(tmp_path, mon
 
     assert exit_code == 0
     assert "--output-dir" in captured["build_argv"]
+    assert "--include-reranker" in captured["build_argv"]
     built_artifact_dir = captured["build_argv"][captured["build_argv"].index("--output-dir") + 1]
     assert "--artifact-dir" in captured["submit_argv"]
     assert built_artifact_dir in captured["submit_argv"]

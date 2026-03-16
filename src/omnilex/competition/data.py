@@ -81,6 +81,17 @@ def find_default_data_dir(project_root: Path) -> Path | None:
     return None
 
 
+def resolve_competition_sources(
+    project_root: Path,
+    bundle: Path | None,
+    data_dir: Path | None,
+) -> tuple[Path | None, Path | None]:
+    """Resolve bundle/data-dir inputs while letting explicit extracted data win."""
+    if data_dir is not None:
+        return None, data_dir
+    return bundle or find_default_bundle(project_root), find_default_data_dir(project_root)
+
+
 def resolve_primary_validation_ids(data_dir: Path, split_dir: Path, seed: int = 42) -> list[str]:
     """Resolve the stable primary validation split, persisting fallback membership."""
     val_path = data_dir / "val.csv"
