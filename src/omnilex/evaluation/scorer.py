@@ -265,9 +265,6 @@ def validate_submission_format(submission_path: Path | str) -> list[str]:
     if duplicates:
         errors.append(f"Found duplicate query_ids: {duplicates[:5]}...")
 
-    # Validate citation format (sample check)
-    normalizer = CitationNormalizer()
-    unparseable = []
     blank_fragment_found = False
 
     for _, row in df.iterrows():
@@ -292,16 +289,8 @@ def validate_submission_format(submission_path: Path | str) -> list[str]:
             errors.append("Found row that changes after normalized round-trip formatting")
             break
 
-        for citation in parts:
-            cleaned = citation.strip()
-            if cleaned and not normalizer.normalize(cleaned):
-                unparseable.append(cleaned)
-
     if blank_fragment_found:
         errors.append("Found blank or empty citation fragments in predicted_citations")
-
-    if unparseable:
-        errors.append(f"Found unparseable citations in sample: {unparseable[:3]}...")
 
     return errors
 

@@ -69,3 +69,15 @@ def test_validate_submission_format_rejects_rows_that_require_reformatting(tmp_p
     errors = validate_submission_format(submission)
 
     assert any("round-trip" in error.lower() or "normalized" in error.lower() for error in errors)
+
+
+def test_validate_submission_format_allows_unparseable_citations_if_contract_is_satisfied(tmp_path):
+    submission = tmp_path / "submission.csv"
+    submission.write_text(
+        "query_id,predicted_citations\nq1,not-a-citation\n",
+        encoding="utf-8",
+    )
+
+    errors = validate_submission_format(submission)
+
+    assert errors == []
