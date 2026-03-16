@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,11 @@ class CandidateScore:
     rerank_score: float
     source_count: int
     explicit_match: bool
+
+
+def parse_labels(raw: str) -> list[str]:
+    """Split a semicolon-delimited citation field into normalized labels."""
+    return [part.strip() for part in str(raw).split(";") if part.strip()]
 
 
 def is_case_citation(citation: str) -> bool:
@@ -33,6 +39,67 @@ def base_law_citation(citation: str) -> str | None:
         return None
     article, book = match.groups()
     return f"{article} {book}"
+
+
+def build_law_maps(
+    laws_df: pd.DataFrame,
+    max_chars: int,
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Build exact and base-law lookup snippets from the law corpus."""
+    exact_map: dict[str, list[str]] = defaultdict(list)
+    base_map: dict[str, list[str]] = defaultdict(list)
+    for row in laws_df.itertuples(index=False):
+        citation = str(row.citation)
+        text = str(row.text)[:max_chars]
+        title = str(getattr(row, "title", "") or "")
+        snippet = f"{citation}. {title}. {text}"
+        exact_map[citation].append(snippet)
+        base = base_law_citation(citation)
+        if base:
+            base_map[base].append(snippet)
+    return exact_map, base_map
+
+
+def build_case_map(
+    data,
+    case_citations: set[str],
+    max_chars: int,
+) -> dict[str, list[str]]:
+    """Collect short court consideration snippets for cited cases."""
+    case_map: dict[str, list[str]] = defaultdict(list)
+    for chunk in data.iter_csv_chunks("court_considerations.csv", chunksize=50_000):
+        filtered = chunk[chunk["citation"].isin(case_citations)]
+        for row in filtered.itertuples(index=False):
+            citation = str(row.citation)
+            if len(case_map[citation]) >= 3:
+                continue
+            case_map[citation].append(str(row.text)[:max_chars])
+    return case_map
+
+
+def build_positive_query_map(
+    train_df: pd.DataFrame,
+    limit_per_citation: int,
+) -> dict[str, list[str]]:
+    """Store a small set of positive training queries per citation."""
+    query_map: dict[str, list[str]] = defaultdict(list)
+    for row in train_df.itertuples(index=False):
+        labels = parse_labels(row.gold_citations)
+        query_text = str(row.query)
+        for citation in labels:
+            bucket = query_map[citation]
+            if len(bucket) < limit_per_citation:
+                bucket.append(query_text)
+    return query_map
+
+
+def normalize_rows(matrix: np.ndarray) -> np.ndarray:
+    """L2-normalize a dense embedding matrix row-wise."""
+    if matrix.size == 0:
+        return matrix.astype(np.float32, copy=False)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms = np.clip(norms, 1e-12, None)
+    return (matrix / norms).astype(np.float32, copy=False)
 
 
 def build_candidate_documents(

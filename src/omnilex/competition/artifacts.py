@@ -25,6 +25,37 @@ class ArtifactManifest:
     checks: dict[str, object]
 
 
+def write_manifest(bundle_dir: Path, manifest: ArtifactManifest) -> Path:
+    """Serialize a resolved manifest back to manifest.json in bundle_dir."""
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    serialized_paths: dict[str, str] = {}
+    for key, path in manifest.paths.items():
+        path_obj = Path(path)
+        if path_obj.is_absolute():
+            try:
+                path_obj = path_obj.relative_to(bundle_dir)
+            except ValueError as exc:
+                raise ValueError(f"Manifest path '{key}' escapes bundle directory: {path}") from exc
+        serialized_paths[key] = path_obj.as_posix()
+
+    payload = {
+        "artifact_id": manifest.artifact_id,
+        "created_at": manifest.created_at,
+        "corpus_version": manifest.corpus_version,
+        "train_data_version": manifest.train_data_version,
+        "code_version": manifest.code_version,
+        "bundle_format_version": manifest.bundle_format_version,
+        "retrievers": manifest.retrievers,
+        "reranker": manifest.reranker,
+        "paths": serialized_paths,
+        "checks": manifest.checks,
+    }
+    manifest_path = bundle_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return manifest_path
+
+
 def load_manifest(path: Path) -> ArtifactManifest:
     """Load and validate a bundle manifest from disk."""
     payload = json.loads(path.read_text(encoding="utf-8"))

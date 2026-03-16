@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 from omnilex.competition.artifacts import ArtifactManifest, load_manifest
+from scripts.build_competition_artifacts import main
 
 
 def test_load_manifest_requires_all_declared_paths(tmp_path):
@@ -169,3 +171,47 @@ def test_load_manifest_rejects_missing_required_artifact_path_keys(tmp_path):
 
     with pytest.raises(ValueError):
         load_manifest(bundle_dir / "manifest.json")
+
+
+def test_build_artifacts_writes_manifest_and_dense_matrix(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "train.csv").write_text(
+        "query_id,query,gold_citations\nq1,test,Art. 1 OR\n",
+        encoding="utf-8",
+    )
+    (data_dir / "laws_de.csv").write_text(
+        "citation,text,title\nArt. 1 OR,Contract text,OR\n",
+        encoding="utf-8",
+    )
+    (data_dir / "court_considerations.csv").write_text(
+        "citation,text\nBGE 1,test court text\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "scripts.build_competition_artifacts.encode_candidate_documents",
+        lambda docs, model_name: np.zeros((len(docs), 4), dtype=np.float32),
+    )
+
+    exit_code = main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--output-dir",
+            str(tmp_path / "bundle"),
+            "--dense-model",
+            "dummy-model",
+        ]
+    )
+
+    assert exit_code == 0
+    assert (tmp_path / "bundle" / "manifest.json").exists()
+    assert (tmp_path / "bundle" / "candidate_citations.json").exists()
+    assert (tmp_path / "bundle" / "candidate_dense.npy").exists()
+    assert (tmp_path / "bundle" / "candidate_docs.jsonl").exists()
+    assert (tmp_path / "bundle" / "bm25.pkl").exists()
+
+    manifest = load_manifest(tmp_path / "bundle" / "manifest.json")
+    assert manifest.paths["bm25_index"].name == "bm25.pkl"
+    assert manifest.paths["candidate_docs"].name == "candidate_docs.jsonl"
