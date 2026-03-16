@@ -7,7 +7,7 @@ import argparse
 import re
 import subprocess
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +18,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from omnilex.competition.data import CompetitionData, find_default_bundle, find_default_data_dir
+from omnilex.competition.pipeline import build_candidate_documents, build_predictions
+from omnilex.retrieval.bm25_index import BM25Index
 
 DEFAULT_OUTPUT = PROJECT_ROOT / "submission_hybrid_rrf_v6.csv"
 BGE_M3_NAME = "BAAI/bge-m3"
@@ -223,173 +225,16 @@ def build_positive_query_map(
     return query_map
 
 
-def build_candidate_documents(
-    candidate_citations: list[str],
-    law_exact_map: dict[str, list[str]],
-    law_base_map: dict[str, list[str]],
-    case_map: dict[str, list[str]],
-    positive_query_map: dict[str, list[str]],
-) -> tuple[list[str], list[str]]:
-    documents: list[str] = []
-    rerank_documents: list[str] = []
-    for citation in candidate_citations:
-        parts = [f"citation: {citation}"]
-        short_parts = [f"citation: {citation}"]
-        if is_case_citation(citation):
-            for snippet in case_map.get(citation, []):
-                parts.append(f"court: {snippet}")
-                short_parts.append(f"court: {snippet[:500]}")
-        else:
-            exact_snippets = law_exact_map.get(citation, [])
-            if exact_snippets:
-                for snippet in exact_snippets[:3]:
-                    parts.append(f"law: {snippet}")
-                    short_parts.append(f"law: {snippet[:500]}")
-            else:
-                base = base_law_citation(citation)
-                if base and base in law_base_map:
-                    for snippet in law_base_map[base][:4]:
-                        parts.append(f"law: {snippet}")
-                        short_parts.append(f"law: {snippet[:500]}")
-        for query_text in positive_query_map.get(citation, []):
-            parts.append(f"positive_query: {query_text}")
-            short_parts.append(f"positive_query: {query_text[:300]}")
-        documents.append(" ".join(parts))
-        rerank_documents.append(" ".join(short_parts))
-    return documents, rerank_documents
-
-
 def normalize_rows(matrix: np.ndarray) -> np.ndarray:
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms = np.clip(norms, 1e-12, None)
     return matrix / norms
-
-
-def top_indices(scores: np.ndarray, top_k: int) -> np.ndarray:
-    k = min(top_k, scores.shape[0])
-    if k <= 0:
-        return np.asarray([], dtype=np.int64)
-    return np.asarray(scores.argsort()[-k:][::-1], dtype=np.int64)
-
-
-def tokenize_for_bm25(text: str) -> list[str]:
-    return [token for token in re.split(r"\W+", text.lower()) if token]
-
-
-def rrf_fuse(rankings: list[np.ndarray], rrf_k: int) -> Counter[int]:
-    fused: Counter[int] = Counter()
-    for ranking in rankings:
-        for rank, idx in enumerate(ranking):
-            fused[int(idx)] += 1.0 / (rrf_k + rank + 1)
-    return fused
-
-
-def rerank_candidates(
-    query: str,
-    candidate_indices: list[int],
-    rerank_documents: list[str],
-    tokenizer,
-    model,
-    device: str,
-    batch_size: int = 12,
-) -> list[tuple[int, float]]:
-    import torch
-
-    pairs = [[query, rerank_documents[idx]] for idx in candidate_indices]
-    scores: list[float] = []
-    with torch.no_grad():
-        for start in range(0, len(pairs), batch_size):
-            batch = pairs[start : start + batch_size]
-            inputs = tokenizer(batch, padding=True, truncation=True, return_tensors="pt", max_length=512)
-            inputs = {key: value.to(device) for key, value in inputs.items()}
-            logits = model(**inputs, return_dict=True).logits.view(-1).float().detach().cpu().numpy()
-            scores.extend(float(value) for value in logits)
-    return sorted(zip(candidate_indices, scores), key=lambda item: item[1], reverse=True)
-
-
-def build_predictions(
-    queries: list[str],
-    query_dense: np.ndarray,
-    candidate_citations: list[str],
-    candidate_dense: np.ndarray,
-    bm25_index,
-    rerank_documents: list[str],
-    extractor: ExplicitCitationExtractor,
-    tokenizer,
-    reranker,
-    device: str,
-    dense_top_k: int,
-    sparse_top_k: int,
-    rerank_top_k: int,
-    max_predictions: int,
-    rrf_k: int,
-    fallback_citation: str,
-) -> list[list[str]]:
-    predictions: list[list[str]] = []
-    for query, dense_vec in zip(queries, query_dense):
-        dense_scores = np.asarray(candidate_dense @ dense_vec, dtype=np.float32)
-        sparse_scores = np.asarray(bm25_index.get_scores(tokenize_for_bm25(query)), dtype=np.float32)
-
-        fused = rrf_fuse(
-            rankings=[
-                top_indices(dense_scores, dense_top_k),
-                top_indices(sparse_scores, sparse_top_k),
-            ],
-            rrf_k=rrf_k,
-        )
-        candidate_pool = [idx for idx, _ in fused.most_common(rerank_top_k)]
-        reranked = rerank_candidates(
-            query=query,
-            candidate_indices=candidate_pool,
-            rerank_documents=rerank_documents,
-            tokenizer=tokenizer,
-            model=reranker,
-            device=device,
-        )
-
-        scores: Counter[str] = Counter()
-        explicit = extractor.extract(query)
-        explicit_set = set(explicit)
-        for citation in explicit:
-            scores[citation] += 8.0 if is_case_citation(citation) else 6.0
-
-        for rank, (idx, score) in enumerate(reranked):
-            citation = candidate_citations[idx]
-            value = float(score) + 0.3 * fused[idx]
-            if is_case_citation(citation):
-                value *= 0.95
-            value += 1.0 / (rank + 1)
-            scores[citation] += value
-
-        for rank, idx in enumerate(top_indices(dense_scores, 20)):
-            scores[candidate_citations[idx]] += 0.15 / (rank + 1)
-        for rank, idx in enumerate(top_indices(sparse_scores, 20)):
-            scores[candidate_citations[idx]] += 0.15 / (rank + 1)
-
-        final: list[str] = []
-        seen: set[str] = set()
-        for citation, _ in scores.most_common(max_predictions * 3):
-            if citation not in seen:
-                final.append(citation)
-                seen.add(citation)
-            if len(final) >= max_predictions:
-                break
-
-        if not final and fallback_citation:
-            final = [fallback_citation]
-        elif explicit and explicit_set.isdisjoint(final):
-            final = explicit[:1] + final[:-1]
-
-        predictions.append(final)
-    return predictions
-
 
 def main() -> None:
     args = parse_args()
     ensure_dependencies()
 
     import torch
-    from rank_bm25 import BM25Okapi
     from sentence_transformers import SentenceTransformer
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
@@ -448,7 +293,9 @@ def main() -> None:
             dtype=np.float32,
         )
     )
-    bm25_index = BM25Okapi([tokenize_for_bm25(text) for text in candidate_docs])
+    bm25_index = BM25Index(
+        [{"citation": citation, "text": text} for citation, text in zip(candidate_citations, candidate_docs)]
+    )
 
     tokenizer = AutoTokenizer.from_pretrained(RERANKER_NAME)
     reranker = AutoModelForSequenceClassification.from_pretrained(RERANKER_NAME)

@@ -5,6 +5,7 @@ import pickle
 import re
 from pathlib import Path
 
+import numpy as np
 from rank_bm25 import BM25Okapi
 
 
@@ -116,6 +117,17 @@ class BM25Index:
             results.append(doc)
 
         return results
+
+    def get_scores(self, query: str) -> np.ndarray:
+        """Return the dense score vector for all indexed documents."""
+        if self.index is None:
+            raise ValueError("Index not built. Call build() first.")
+
+        query_tokens = self.tokenize(query)
+        if not query_tokens:
+            return np.zeros(len(self.documents), dtype=np.float32)
+
+        return np.asarray(self.index.get_scores(query_tokens), dtype=np.float32)
 
     def save(self, path: Path | str) -> None:
         """Save index to disk.
