@@ -1,0 +1,115 @@
+"""Artifact manifest contract for offline competition bundles."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from .contracts import DEFAULT_SUBMISSION_CONTRACT
+
+
+@dataclass(frozen=True)
+class ArtifactManifest:
+    """Resolved manifest metadata for a prepared retrieval bundle."""
+
+    artifact_id: str
+    created_at: str
+    corpus_version: str
+    train_data_version: str
+    code_version: str
+    bundle_format_version: str
+    retrievers: list[dict[str, object]]
+    reranker: dict[str, object]
+    paths: dict[str, Path]
+    checks: dict[str, object]
+
+
+def load_manifest(path: Path) -> ArtifactManifest:
+    """Load and validate a bundle manifest from disk."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    bundle_dir = path.parent
+
+    _validate_declared_paths(bundle_dir, payload.get("paths", {}))
+
+    required_fields = {
+        "artifact_id",
+        "created_at",
+        "corpus_version",
+        "train_data_version",
+        "code_version",
+        "bundle_format_version",
+        "retrievers",
+        "reranker",
+        "paths",
+        "checks",
+    }
+    missing = required_fields - set(payload)
+    if missing:
+        raise ValueError(f"Manifest missing required fields: {sorted(missing)}")
+
+    manifest = ArtifactManifest(
+        artifact_id=str(payload["artifact_id"]),
+        created_at=str(payload["created_at"]),
+        corpus_version=str(payload["corpus_version"]),
+        train_data_version=str(payload["train_data_version"]),
+        code_version=str(payload["code_version"]),
+        bundle_format_version=str(payload["bundle_format_version"]),
+        retrievers=list(payload["retrievers"]),
+        reranker=dict(payload["reranker"]),
+        paths={
+            name: bundle_dir / str(relative_path)
+            for name, relative_path in dict(payload["paths"]).items()
+        },
+        checks=dict(payload["checks"]),
+    )
+    validate_bundle_files(bundle_dir, manifest)
+    return manifest
+
+
+def validate_bundle_files(bundle_dir: Path, manifest: ArtifactManifest) -> None:
+    """Fail fast when a prepared bundle is incomplete or incompatible."""
+    missing_path_keys = [
+        key for key in DEFAULT_SUBMISSION_CONTRACT.artifact_path_keys if key not in manifest.paths
+    ]
+    if missing_path_keys:
+        raise ValueError(f"Manifest missing required artifact paths: {missing_path_keys}")
+
+    for key, path in manifest.paths.items():
+        if not path.exists():
+            raise FileNotFoundError(f"Manifest path '{key}' does not exist: {path}")
+        try:
+            path.relative_to(bundle_dir)
+        except ValueError as exc:
+            raise ValueError(f"Manifest path '{key}' escapes bundle directory: {path}") from exc
+
+    if manifest.bundle_format_version != DEFAULT_SUBMISSION_CONTRACT.bundle_format_version:
+        raise ValueError(
+            "Bundle format version mismatch: "
+            f"expected {DEFAULT_SUBMISSION_CONTRACT.bundle_format_version}, "
+            f"got {manifest.bundle_format_version}"
+        )
+
+    if not manifest.retrievers:
+        raise ValueError("Manifest must declare at least one retriever")
+
+    for retriever in manifest.retrievers:
+        required_retriever_keys = {"name", "model_name", "top_k"}
+        missing = required_retriever_keys - set(retriever)
+        if missing:
+            raise ValueError(f"Retriever metadata missing required keys: {sorted(missing)}")
+
+    required_check_keys = {"python", "min_notebook_code_version"}
+    missing_check_keys = required_check_keys - set(manifest.checks)
+    if missing_check_keys:
+        raise ValueError(f"Manifest checks missing required keys: {sorted(missing_check_keys)}")
+
+
+def _validate_declared_paths(bundle_dir: Path, raw_paths: object) -> None:
+    if not isinstance(raw_paths, dict):
+        return
+
+    for key, relative_path in raw_paths.items():
+        candidate = bundle_dir / str(relative_path)
+        if not candidate.exists():
+            raise FileNotFoundError(f"Manifest path '{key}' does not exist: {candidate}")
