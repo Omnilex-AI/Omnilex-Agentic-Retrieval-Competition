@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..competition.contracts import DEFAULT_SUBMISSION_CONTRACT
 from ..citations.normalizer import CitationNormalizer
 from .metrics import macro_f1, mean_average_precision, micro_f1
 
@@ -26,7 +27,7 @@ class Scorer:
             citation_separator: Separator used between citations in submission
         """
         self.normalizer = normalizer or CitationNormalizer()
-        self.citation_separator = citation_separator
+        self.citation_separator = citation_separator or DEFAULT_SUBMISSION_CONTRACT.separator
 
     def load_submission(self, submission_path: Path | str) -> pd.DataFrame:
         """Load and validate a submission file.
@@ -48,13 +49,12 @@ class Scorer:
         df = pd.read_csv(submission_path)
 
         # Validate required columns
-        required_cols = {"query_id", "predicted_citations"}
-        missing = required_cols - set(df.columns)
-        if missing:
-            raise ValueError(f"Missing required columns: {missing}")
+        _validate_submission_columns(df)
 
         # Fill NaN with empty string
-        df["predicted_citations"] = df["predicted_citations"].fillna("")
+        df[DEFAULT_SUBMISSION_CONTRACT.predictions_column] = df[
+            DEFAULT_SUBMISSION_CONTRACT.predictions_column
+        ].fillna("")
 
         return df
 
@@ -250,37 +250,78 @@ def validate_submission_format(submission_path: Path | str) -> list[str]:
         return [f"Failed to parse CSV: {e}"]
 
     # Check columns
-    required_cols = {"query_id", "predicted_citations"}
-    missing = required_cols - set(df.columns)
-    if missing:
-        errors.append(f"Missing required columns: {missing}")
+    column_error = _get_submission_column_error(df)
+    if column_error:
+        errors.append(column_error)
         return errors
 
     # Check for empty query_ids
-    if df["query_id"].isna().any():
+    query_ids = df[DEFAULT_SUBMISSION_CONTRACT.query_id_column]
+    if query_ids.isna().any() or query_ids.astype(str).str.strip().eq("").any():
         errors.append("Found NaN values in query_id column")
 
     # Check for duplicate query_ids
-    duplicates = df[df["query_id"].duplicated()]["query_id"].tolist()
+    duplicates = df[query_ids.duplicated()][DEFAULT_SUBMISSION_CONTRACT.query_id_column].tolist()
     if duplicates:
         errors.append(f"Found duplicate query_ids: {duplicates[:5]}...")
 
     # Validate citation format (sample check)
     normalizer = CitationNormalizer()
-    sample_size = min(10, len(df))
     unparseable = []
+    blank_fragment_found = False
 
-    for _, row in df.head(sample_size).iterrows():
-        citations_str = row.get("predicted_citations", "")
-        if pd.isna(citations_str) or citations_str == "":
-            continue
+    for _, row in df.iterrows():
+        citations_str = row.get(DEFAULT_SUBMISSION_CONTRACT.predictions_column, "")
+        if pd.isna(citations_str):
+            citations_str = ""
+        else:
+            citations_str = str(citations_str)
 
-        for citation in citations_str.split(";"):
-            citation = citation.strip()
-            if citation and not normalizer.normalize(citation):
-                unparseable.append(citation)
+        parts = citations_str.split(DEFAULT_SUBMISSION_CONTRACT.separator)
+        if len(parts) > DEFAULT_SUBMISSION_CONTRACT.max_predictions:
+            errors.append(
+                f"Found row with more than {DEFAULT_SUBMISSION_CONTRACT.max_predictions} citations"
+            )
+            break
+
+        if any(not part.strip() for part in parts):
+            blank_fragment_found = True
+
+        normalized = DEFAULT_SUBMISSION_CONTRACT.format_predictions(parts)
+        if citations_str != normalized:
+            errors.append("Found row that changes after normalized round-trip formatting")
+            break
+
+        for citation in parts:
+            cleaned = citation.strip()
+            if cleaned and not normalizer.normalize(cleaned):
+                unparseable.append(cleaned)
+
+    if blank_fragment_found:
+        errors.append("Found blank or empty citation fragments in predicted_citations")
 
     if unparseable:
         errors.append(f"Found unparseable citations in sample: {unparseable[:3]}...")
 
     return errors
+
+
+def _get_submission_column_error(df: pd.DataFrame) -> str | None:
+    expected = [
+        DEFAULT_SUBMISSION_CONTRACT.query_id_column,
+        DEFAULT_SUBMISSION_CONTRACT.predictions_column,
+    ]
+    if list(df.columns) == expected:
+        return None
+
+    missing = set(expected) - set(df.columns)
+    if missing:
+        return f"Missing required columns: {missing}"
+
+    return f"Expected exactly columns {expected}, got {list(df.columns)}"
+
+
+def _validate_submission_columns(df: pd.DataFrame) -> None:
+    column_error = _get_submission_column_error(df)
+    if column_error:
+        raise ValueError(column_error)
