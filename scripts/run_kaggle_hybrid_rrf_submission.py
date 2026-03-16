@@ -12,7 +12,7 @@ import sys
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.build_competition_artifacts import DEFAULT_DENSE_MODEL, main as build_artifacts_main
+from scripts.build_competition_artifacts import main as build_artifacts_main
 from scripts.run_kaggle_competition_submission import main as submission_main
 
 
@@ -26,7 +26,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--data-dir", type=Path, help="Directory containing extracted CSV files")
     parser.add_argument("--split", choices=("test", "val"), default="test")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--dense-model", default=DEFAULT_DENSE_MODEL)
+    parser.add_argument("--dense-model")
     parser.add_argument("--dense-top-k", type=int, default=160)
     parser.add_argument("--sparse-top-k", type=int, default=160)
     parser.add_argument("--rerank-top-k", type=int, default=64)
@@ -39,7 +39,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _build_legacy_artifacts(args: argparse.Namespace, output_dir: Path) -> int:
-    build_argv = ["--output-dir", str(output_dir), "--dense-model", args.dense_model]
+    build_argv = ["--output-dir", str(output_dir)]
+    if args.dense_model is not None:
+        build_argv.extend(["--dense-model", args.dense_model])
     if not args.disable_reranker:
         build_argv.append("--include-reranker")
     if args.bundle is not None:
@@ -73,8 +75,6 @@ def _forward_submission(args: argparse.Namespace, artifact_dir: Path) -> int:
         args.split,
         "--output",
         str(args.output),
-        "--dense-model",
-        args.dense_model,
         "--dense-top-k",
         str(args.dense_top_k),
         "--sparse-top-k",
@@ -84,6 +84,8 @@ def _forward_submission(args: argparse.Namespace, artifact_dir: Path) -> int:
         "--rrf-k",
         str(args.rrf_k),
     ]
+    if args.dense_model is not None:
+        submit_argv.extend(["--dense-model", args.dense_model])
     if args.bundle is not None:
         submit_argv.extend(["--bundle", str(args.bundle)])
     if args.data_dir is not None:

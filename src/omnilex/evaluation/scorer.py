@@ -118,6 +118,13 @@ class Scorer:
         """
         submission_df = self.load_submission(submission_path)
         gold_df = self.load_gold(gold_path)
+        submission_df = submission_df[
+            [
+                DEFAULT_SUBMISSION_CONTRACT.query_id_column,
+                DEFAULT_SUBMISSION_CONTRACT.predictions_column,
+            ]
+        ].copy()
+        gold_df = gold_df[["query_id", "gold_citations"]].copy()
 
         # Merge on query_id
         merged = pd.merge(
@@ -300,14 +307,11 @@ def _get_submission_column_error(df: pd.DataFrame) -> str | None:
         DEFAULT_SUBMISSION_CONTRACT.query_id_column,
         DEFAULT_SUBMISSION_CONTRACT.predictions_column,
     ]
-    if list(df.columns) == expected:
-        return None
-
     missing = set(expected) - set(df.columns)
     if missing:
         return f"Missing required columns: {missing}"
 
-    return f"Expected exactly columns {expected}, got {list(df.columns)}"
+    return None
 
 
 def _validate_submission_columns(df: pd.DataFrame) -> None:

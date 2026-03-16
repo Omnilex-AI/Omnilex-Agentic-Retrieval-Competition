@@ -232,7 +232,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-predictions",
         type=int,
-        default=35,
+        default=DEFAULT_SUBMISSION_CONTRACT.max_predictions,
         help="Maximum citations to emit per query",
     )
     return parser.parse_args()
@@ -352,11 +352,12 @@ def main() -> None:
         retriever.predict(query, max_predictions=args.max_predictions)
         for query in split_df["query"].tolist()
     ]
+    formatted_predictions = [contract.format_predictions(items) for items in predictions]
 
     submission = pd.DataFrame(
         {
             contract.query_id_column: split_df[contract.query_id_column],
-            contract.predictions_column: [contract.format_predictions(items) for items in predictions],
+            contract.predictions_column: formatted_predictions,
         }
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -365,7 +366,8 @@ def main() -> None:
 
     if args.split == "val" and "gold_citations" in split_df.columns:
         gold = parse_gold(split_df["gold_citations"])
-        score = macro_f1(predictions, gold)
+        scored_predictions = [items.split(contract.separator) for items in formatted_predictions]
+        score = macro_f1(scored_predictions, gold)
         print(f"Validation macro_f1: {score:.4f}")
 
 

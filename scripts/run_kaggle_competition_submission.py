@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(
                 "Dense embedding dimension mismatch between bundle candidates and encoded queries"
             )
-    except (FileNotFoundError, OSError, ValueError):
+    except (FileNotFoundError, OSError, ValueError, RuntimeError, ImportError):
         candidate_citations, candidate_dense, bm25_index, rerank_documents = fallback_lexical_plus_rules_inputs(
             split_df=split_df,
             artifact_dir=args.artifact_dir,

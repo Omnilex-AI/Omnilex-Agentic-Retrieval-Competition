@@ -1,6 +1,6 @@
 """Tests for submission format validation."""
 
-from omnilex.evaluation.scorer import validate_submission_format
+from omnilex.evaluation.scorer import Scorer, validate_submission_format
 
 
 def test_validate_submission_format_rejects_too_many_citations(tmp_path):
@@ -81,3 +81,36 @@ def test_validate_submission_format_allows_unparseable_citations_if_contract_is_
     errors = validate_submission_format(submission)
 
     assert errors == []
+
+
+def test_scorer_load_submission_allows_extra_columns_and_reordered_columns(tmp_path):
+    submission = tmp_path / "submission.csv"
+    submission.write_text(
+        "predicted_citations,extra,query_id\nArt. 1 OR,debug,q1\n",
+        encoding="utf-8",
+    )
+
+    errors = validate_submission_format(submission)
+    loaded = Scorer().load_submission(submission)
+
+    assert errors == []
+    assert loaded.loc[0, "query_id"] == "q1"
+    assert loaded.loc[0, "predicted_citations"] == "Art. 1 OR"
+
+
+def test_scorer_score_ignores_conflicting_extra_submission_columns(tmp_path):
+    submission = tmp_path / "submission.csv"
+    gold = tmp_path / "gold.csv"
+    submission.write_text(
+        "query_id,predicted_citations,gold_citations\nq1,Art. 1 OR,wrong-value\n",
+        encoding="utf-8",
+    )
+    gold.write_text(
+        "query_id,gold_citations\nq1,Art. 1 OR\n",
+        encoding="utf-8",
+    )
+
+    scores = Scorer().score(submission, gold)
+
+    assert scores["macro_f1"] == 1.0
+    assert scores["num_queries"] == 1

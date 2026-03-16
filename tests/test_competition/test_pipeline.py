@@ -3,6 +3,7 @@
 from collections import Counter
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 import pandas as pd
@@ -13,6 +14,7 @@ from omnilex.competition.pipeline import CandidateScore, finalize_predictions, r
 from omnilex.retrieval.bm25_index import BM25Index, save_jsonl_corpus
 from scripts.run_kaggle_hybrid_rrf_submission import main as hybrid_main
 from scripts.run_kaggle_competition_submission import main
+from scripts.run_kaggle_rules_submission import main as rules_main
 
 
 def test_finalize_predictions_uses_contract_fallback():
@@ -267,6 +269,44 @@ def test_submission_entrypoint_falls_back_on_embedding_dimension_mismatch(tmp_pa
     assert "Art. 100 Abs. 1 BGG" in pd.read_csv(output_path).loc[0, "predicted_citations"]
 
 
+def test_submission_entrypoint_falls_back_when_dense_encoder_initialization_fails(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "val.csv").write_text(
+        "query_id,query,gold_citations\nq1,test,\n",
+        encoding="utf-8",
+    )
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    write_fake_bundle(bundle_dir)
+    output_path = tmp_path / "submission.csv"
+
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.encode_queries",
+        lambda queries, model_name: (_ for _ in ()).throw(RuntimeError("encoder unavailable")),
+    )
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.load_optional_reranker",
+        lambda *args, **kwargs: (None, None, "cpu"),
+    )
+
+    exit_code = main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--artifact-dir",
+            str(bundle_dir),
+            "--split",
+            "val",
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert "Art. 100 Abs. 1 BGG" in pd.read_csv(output_path).loc[0, "predicted_citations"]
+
+
 def test_hybrid_wrapper_builds_artifacts_when_artifact_dir_missing(tmp_path, monkeypatch):
     data_dir = tmp_path / "data"
     data_dir.mkdir()
@@ -306,3 +346,74 @@ def test_hybrid_wrapper_builds_artifacts_when_artifact_dir_missing(tmp_path, mon
     assert built_artifact_dir in captured["submit_argv"]
     assert "--output" in captured["submit_argv"]
     assert str(output_path) in captured["submit_argv"]
+
+
+def test_hybrid_wrapper_uses_manifest_dense_model_for_prebuilt_artifacts(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    write_fake_bundle(bundle_dir)
+    output_path = tmp_path / "submission_hybrid_rrf_v6.csv"
+    captured = {"submit_argv": None}
+
+    monkeypatch.setattr(
+        "scripts.run_kaggle_hybrid_rrf_submission.submission_main",
+        lambda argv: captured.__setitem__("submit_argv", argv) or 0,
+    )
+
+    exit_code = hybrid_main(
+        [
+            "--artifact-dir",
+            str(bundle_dir),
+            "--data-dir",
+            str(data_dir),
+            "--split",
+            "val",
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert "--artifact-dir" in captured["submit_argv"]
+    assert "--dense-model" not in captured["submit_argv"]
+
+
+def test_rules_submission_validation_score_matches_written_predictions(tmp_path, monkeypatch, capsys):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    citations = [f"Art. {index} OR" for index in range(1, 36)]
+    (data_dir / "val.csv").write_text(
+        f"query_id,query,gold_citations\nq1,test,{citations[24]}\n",
+        encoding="utf-8",
+    )
+    output_path = tmp_path / "submission.csv"
+
+    monkeypatch.setattr(
+        "scripts.run_kaggle_rules_submission.RuleBasedRetriever.predict",
+        lambda self, query, max_predictions: citations[:max_predictions],
+    )
+
+    previous_argv = list(sys.argv)
+    sys.argv = [
+        "run_kaggle_rules_submission.py",
+        "--data-dir",
+        str(data_dir),
+        "--split",
+        "val",
+        "--output",
+        str(output_path),
+        "--max-predictions",
+        "35",
+    ]
+    try:
+        rules_main()
+    finally:
+        sys.argv = previous_argv
+
+    captured = capsys.readouterr()
+    assert "Validation macro_f1: 0.0000" in captured.out
+    written = pd.read_csv(output_path).loc[0, "predicted_citations"].split(";")
+    assert len(written) == DEFAULT_SUBMISSION_CONTRACT.max_predictions
+    assert citations[24] not in written
