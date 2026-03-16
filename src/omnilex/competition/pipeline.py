@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..retrieval.bm25_index import BM25Index
+
 
 @dataclass(frozen=True)
 class CandidateScore:
@@ -166,10 +168,12 @@ def rerank_candidates(
     batch_size: int = 12,
 ) -> list[tuple[int, float]]:
     """Rerank pooled candidates with a cross-encoder model."""
-    import torch
-
     if not candidate_indices:
         return []
+    if tokenizer is None or model is None:
+        return [(idx, float(len(candidate_indices) - rank)) for rank, idx in enumerate(candidate_indices)]
+
+    import torch
 
     pairs = [[query, rerank_documents[idx]] for idx in candidate_indices]
     scores: list[float] = []
@@ -230,6 +234,23 @@ def finalize_predictions(
     if not final and fallback_citation:
         return [fallback_citation]
     return final
+
+
+def fallback_lexical_plus_rules_inputs(
+    split_df: pd.DataFrame,
+    artifact_dir,
+    manifest,
+    fallback_citation: str,
+):
+    """Return a deterministic, minimal candidate bundle when dense assets fail."""
+    del split_df, artifact_dir, manifest
+
+    candidate_citations = [fallback_citation]
+    candidate_dense = np.zeros((1, 1), dtype=np.float32)
+    retrieval_document = f"citation: {fallback_citation}"
+    bm25_index = BM25Index([{"citation": fallback_citation, "text": retrieval_document}])
+    rerank_documents = [retrieval_document]
+    return candidate_citations, candidate_dense, bm25_index, rerank_documents
 
 
 def build_predictions(

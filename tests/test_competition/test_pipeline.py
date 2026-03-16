@@ -1,8 +1,18 @@
 """Tests for extracted competition retrieval pipeline helpers."""
 
 from collections import Counter
+import json
+from pathlib import Path
 
+import numpy as np
+import pandas as pd
+
+from omnilex.competition.artifacts import ArtifactManifest, write_manifest
+from omnilex.competition.contracts import DEFAULT_SUBMISSION_CONTRACT
 from omnilex.competition.pipeline import CandidateScore, finalize_predictions, rrf_fuse
+from omnilex.retrieval.bm25_index import BM25Index, save_jsonl_corpus
+from scripts.run_kaggle_hybrid_rrf_submission import main as hybrid_main
+from scripts.run_kaggle_competition_submission import main
 
 
 def test_finalize_predictions_uses_contract_fallback():
@@ -55,3 +65,164 @@ def test_finalize_predictions_deduplicates_repeated_citations():
     )
 
     assert ranked == ["Art. 1 OR"]
+
+
+def write_fake_bundle(bundle_dir):
+    candidate_citations = ["Art. 1 OR"]
+    (bundle_dir / "candidate_citations.json").write_text(json.dumps(candidate_citations), encoding="utf-8")
+    np.save(bundle_dir / "candidate_dense.npy", np.ones((1, 4), dtype=np.float32))
+    save_jsonl_corpus(
+        [
+            {
+                "citation": "Art. 1 OR",
+                "retrieval_document": "citation: Art. 1 OR law: Contract text",
+                "rerank_document": "citation: Art. 1 OR law: Contract text",
+            }
+        ],
+        bundle_dir / "candidate_docs.jsonl",
+    )
+    BM25Index([{"citation": "Art. 1 OR", "text": "citation: Art. 1 OR law: Contract text"}]).save(
+        bundle_dir / "bm25.pkl"
+    )
+    write_manifest(
+        bundle_dir,
+        ArtifactManifest(
+            artifact_id="demo",
+            created_at="2026-03-16T00:00:00Z",
+            corpus_version="laws-courts-v1",
+            train_data_version="train-v1",
+            code_version="abc1234",
+            bundle_format_version=DEFAULT_SUBMISSION_CONTRACT.bundle_format_version,
+            retrievers=[
+                {"name": "dense", "model_name": "dummy-model", "top_k": 160},
+                {"name": "sparse", "model_name": "bm25", "top_k": 160},
+            ],
+            reranker={"enabled": False, "model_name": "", "top_k": 64},
+            paths={
+                "candidate_citations": bundle_dir / "candidate_citations.json",
+                "candidate_dense": bundle_dir / "candidate_dense.npy",
+                "candidate_docs": bundle_dir / "candidate_docs.jsonl",
+                "bm25_index": bundle_dir / "bm25.pkl",
+            },
+            checks={"python": "3.10", "min_notebook_code_version": "abc1234"},
+        ),
+    )
+
+
+def test_submission_entrypoint_writes_contract_compliant_csv(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "val.csv").write_text(
+        "query_id,query,gold_citations\nq1,test,Art. 1 OR\n",
+        encoding="utf-8",
+    )
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    write_fake_bundle(bundle_dir)
+
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.encode_queries",
+        lambda queries, model_name: np.ones((len(queries), 4), dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.load_optional_reranker",
+        lambda *args, **kwargs: (None, None, "cpu"),
+    )
+
+    output_path = tmp_path / "submission.csv"
+    exit_code = main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--artifact-dir",
+            str(bundle_dir),
+            "--split",
+            "val",
+            "--output",
+            str(output_path),
+            "--disable-reranker",
+        ]
+    )
+
+    assert exit_code == 0
+    df = pd.read_csv(output_path)
+    assert list(df.columns) == ["query_id", "predicted_citations"]
+    assert df.loc[0, "predicted_citations"]
+
+
+def test_submission_entrypoint_falls_back_when_dense_or_reranker_loading_fails(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "val.csv").write_text(
+        "query_id,query,gold_citations\nq1,test,\n",
+        encoding="utf-8",
+    )
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    write_fake_bundle(bundle_dir)
+    output_path = tmp_path / "submission.csv"
+
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.load_bundle_arrays",
+        lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError("missing dense bundle")),
+    )
+    monkeypatch.setattr(
+        "scripts.run_kaggle_competition_submission.load_optional_reranker",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("reranker unavailable")),
+    )
+
+    exit_code = main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--artifact-dir",
+            str(bundle_dir),
+            "--split",
+            "val",
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert "Art. 100 Abs. 1 BGG" in pd.read_csv(output_path).loc[0, "predicted_citations"]
+
+
+def test_hybrid_wrapper_builds_artifacts_when_artifact_dir_missing(tmp_path, monkeypatch):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    output_path = tmp_path / "submission_hybrid_rrf_v6.csv"
+    captured = {"build_argv": None, "submit_argv": None}
+
+    def fake_build(argv):
+        captured["build_argv"] = argv
+        artifact_dir = Path(argv[argv.index("--output-dir") + 1])
+        artifact_dir.mkdir(exist_ok=True)
+        write_fake_bundle(artifact_dir)
+        return 0
+
+    def fake_submission(argv):
+        captured["submit_argv"] = argv
+        return 0
+
+    monkeypatch.setattr("scripts.run_kaggle_hybrid_rrf_submission.build_artifacts_main", fake_build)
+    monkeypatch.setattr("scripts.run_kaggle_hybrid_rrf_submission.submission_main", fake_submission)
+
+    exit_code = hybrid_main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--split",
+            "val",
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert exit_code == 0
+    assert "--output-dir" in captured["build_argv"]
+    built_artifact_dir = captured["build_argv"][captured["build_argv"].index("--output-dir") + 1]
+    assert "--artifact-dir" in captured["submit_argv"]
+    assert built_artifact_dir in captured["submit_argv"]
+    assert "--output" in captured["submit_argv"]
+    assert str(output_path) in captured["submit_argv"]

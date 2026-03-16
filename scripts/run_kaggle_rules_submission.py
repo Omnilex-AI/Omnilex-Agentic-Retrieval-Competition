@@ -29,6 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from omnilex.competition.data import CompetitionData, find_default_bundle, find_default_data_dir
+from omnilex.competition.contracts import DEFAULT_SUBMISSION_CONTRACT
 
 DEFAULT_OUTPUT = PROJECT_ROOT / "submission.csv"
 ABBREV_PATH = PROJECT_ROOT / "utils" / "abbrev-translations.json"
@@ -339,6 +340,7 @@ def parse_gold(series: pd.Series) -> list[list[str]]:
 
 def main() -> None:
     args = parse_args()
+    contract = DEFAULT_SUBMISSION_CONTRACT
     bundle = args.bundle or find_default_bundle(PROJECT_ROOT)
     data_dir = args.data_dir or find_default_data_dir(PROJECT_ROOT)
     data = CompetitionData(bundle=bundle, data_dir=data_dir)
@@ -353,8 +355,8 @@ def main() -> None:
 
     submission = pd.DataFrame(
         {
-            "query_id": split_df["query_id"],
-            "predicted_citations": [";".join(items) for items in predictions],
+            contract.query_id_column: split_df[contract.query_id_column],
+            contract.predictions_column: [contract.format_predictions(items) for items in predictions],
         }
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)

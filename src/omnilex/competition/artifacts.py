@@ -6,7 +6,10 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from .contracts import DEFAULT_SUBMISSION_CONTRACT
+from ..retrieval.bm25_index import BM25Index, load_jsonl_corpus
 
 
 @dataclass(frozen=True)
@@ -144,3 +147,42 @@ def _validate_declared_paths(bundle_dir: Path, raw_paths: object) -> None:
         candidate = bundle_dir / str(relative_path)
         if not candidate.exists():
             raise FileNotFoundError(f"Manifest path '{key}' does not exist: {candidate}")
+
+
+def load_bundle_arrays(
+    bundle_dir: Path,
+    manifest: ArtifactManifest,
+) -> tuple[list[str], np.ndarray, BM25Index, list[str]]:
+    """Load the prepared bundle assets needed by the inference entrypoint."""
+    del bundle_dir
+    candidate_citations = json.loads(manifest.paths["candidate_citations"].read_text(encoding="utf-8"))
+    candidate_dense = np.load(manifest.paths["candidate_dense"])
+    bm25_index = BM25Index.load(manifest.paths["bm25_index"])
+
+    corpus = load_jsonl_corpus(manifest.paths["candidate_docs"])
+    corpus_citations = [str(row.get("citation", "")) for row in corpus]
+    rerank_documents = [str(row.get("rerank_document", row.get("retrieval_document", ""))) for row in corpus]
+
+    if len(candidate_citations) != len(rerank_documents):
+        raise ValueError(
+            "Bundle candidate_docs length does not match candidate_citations: "
+            f"{len(rerank_documents)} != {len(candidate_citations)}"
+        )
+    if candidate_dense.shape[0] != len(candidate_citations):
+        raise ValueError(
+            "Bundle candidate_dense rows do not match candidate_citations: "
+            f"{candidate_dense.shape[0]} != {len(candidate_citations)}"
+        )
+    if len(bm25_index.documents) != len(candidate_citations):
+        raise ValueError(
+            "Bundle bm25 document count does not match candidate_citations: "
+            f"{len(bm25_index.documents)} != {len(candidate_citations)}"
+        )
+    if corpus_citations and corpus_citations != [str(citation) for citation in candidate_citations]:
+        raise ValueError("Bundle candidate_docs citations are not aligned with candidate_citations")
+
+    bm25_citations = [str(doc.get("citation", "")) for doc in bm25_index.documents]
+    if bm25_citations and bm25_citations != [str(citation) for citation in candidate_citations]:
+        raise ValueError("Bundle bm25 citations are not aligned with candidate_citations")
+
+    return list(candidate_citations), np.asarray(candidate_dense, dtype=np.float32), bm25_index, rerank_documents

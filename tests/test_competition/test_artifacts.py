@@ -7,8 +7,9 @@ import json
 import numpy as np
 import pytest
 
-from omnilex.competition.artifacts import ArtifactManifest, load_manifest
+from omnilex.competition.artifacts import ArtifactManifest, load_bundle_arrays, load_manifest
 from scripts.build_competition_artifacts import main
+from omnilex.retrieval.bm25_index import BM25Index
 
 
 def test_load_manifest_requires_all_declared_paths(tmp_path):
@@ -215,3 +216,37 @@ def test_build_artifacts_writes_manifest_and_dense_matrix(tmp_path, monkeypatch)
     manifest = load_manifest(tmp_path / "bundle" / "manifest.json")
     assert manifest.paths["bm25_index"].name == "bm25.pkl"
     assert manifest.paths["candidate_docs"].name == "candidate_docs.jsonl"
+
+
+def test_load_bundle_arrays_rejects_misaligned_dense_matrix(tmp_path):
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    (bundle_dir / "candidate_citations.json").write_text('["Art. 1 OR"]', encoding="utf-8")
+    np.save(bundle_dir / "candidate_dense.npy", np.ones((2, 4), dtype=np.float32))
+    (bundle_dir / "candidate_docs.jsonl").write_text(
+        '{"citation":"Art. 1 OR","retrieval_document":"doc","rerank_document":"doc"}\n',
+        encoding="utf-8",
+    )
+    BM25Index([{"citation": "Art. 1 OR", "text": "doc"}]).save(bundle_dir / "bm25.pkl")
+    write_manifest_payload = {
+        "artifact_id": "demo",
+        "created_at": "2026-03-16T00:00:00Z",
+        "corpus_version": "laws-courts-v1",
+        "train_data_version": "train-v1",
+        "code_version": "abc1234",
+        "bundle_format_version": "1",
+        "retrievers": [{"name": "dense", "model_name": "dummy-model", "top_k": 160}],
+        "reranker": {"enabled": False, "model_name": "", "top_k": 64},
+        "paths": {
+            "candidate_citations": "candidate_citations.json",
+            "candidate_dense": "candidate_dense.npy",
+            "candidate_docs": "candidate_docs.jsonl",
+            "bm25_index": "bm25.pkl",
+        },
+        "checks": {"python": "3.10", "min_notebook_code_version": "abc1234"},
+    }
+    (bundle_dir / "manifest.json").write_text(json.dumps(write_manifest_payload), encoding="utf-8")
+
+    manifest = load_manifest(bundle_dir / "manifest.json")
+    with pytest.raises(ValueError):
+        load_bundle_arrays(bundle_dir, manifest)
